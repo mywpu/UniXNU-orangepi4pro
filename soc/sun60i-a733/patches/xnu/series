@@ -1,1 +1,3 @@
-# Allwinner A733 SoC XNU patch series (none required for stage 1 bring-up)
+# Required context hunk in bsd/kern/bsd_init.c before os:patches/xnu/series (zzz-boot-progress.patch).
+# No-op at compile time when XNU_SHENG_PMGR is unset.
+arch:../../../patches/xnu/sheng-platform-power.patch
