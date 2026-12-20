@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+/dts-v1/;
+/include/ "sun60i-a733.dtsi"
+
+/ {
+	model = "Orange Pi 4 Pro (Allwinner A733)";
+	compatible = "xunlong,orangepi-4-pro", "allwinner,sun60i-a733", "arm,v8";
+
+	// 12 GiB LPDDR5 at 0x40000000 (matching Orange Pi 4 Pro 12 GB Linux DTS).
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x3 0x00000000>;
+	};
+};
+
+// Enable UART0 (0x02500000, 115200n8) as early XNU serial console.
+&uart0 {
+	status = "okay";
+};

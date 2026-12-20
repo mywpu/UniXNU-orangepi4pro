@@ -1,0 +1,209 @@
+name: Build Bare-Metal macOS 27.3 for Orange Pi 4 Pro (UniXNU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      unique_chip_id:
+        description: "8-hex-digit platform seed for Apple Device Tree (ADT)"
+        required: false
+        default: "A7330401"
+      publish_release:
+        description: "Publish compiled ESP image & XNU kernel to GitHub Releases"
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches: ["main"]
+    paths:
+      - "board.toml"
+      - "feeds.toml"
+      - "configs/**"
+      - "dts/**"
+      - "soc/**"
+      - "patches/**"
+      - "scripts/**"
+      - ".github/workflows/build-macos27.yml"
+  tags:
+    - "v*"
+
+permissions:
+  contents: write
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  UNIXNU_COMMIT: "f10b5e9b94ddc22e310d7289b1186e2e74b65da6"
+  UNIQUE_CHIP_ID: ${{ github.event.inputs.unique_chip_id || 'A7330401' }}
+
+concurrency:
+  group: opi4pro-unixnu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-unixnu-macos27:
+    name: Compile XNU macOS 27.3 + UEFI ESP (Orange Pi 4 Pro A733)
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - name: Checkout Orange Pi 4 Pro UniXNU board repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-orangepi4pro
+
+      - name: Checkout pinned UniXNU/UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ env.UNIXNU_COMMIT }}
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          brew install llvm lld mtools dtc cmake ninja xz blacktop/tap/ipsw
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+          clang --version
+          lld-link --version
+          dtc --version
+          mformat --version | head -n 1
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version || true
+          xcrun --sdk macosx --show-sdk-version
+
+      - name: Configure Orange Pi 4 Pro defconfig & fetch UniXNU sources
+        working-directory: UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig orangepi4pro_macos27_defconfig -D ../UniXNU-orangepi4pro
+          ./unixnu fetch
+          ./unixnu tree
+          OUT_DIR="$(./unixnu status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')"
+          echo "UNIXNU_OUT_DIR=$OUT_DIR" >> "$GITHUB_ENV"
+          echo "Resolved UniXNU output directory: $OUT_DIR"
+
+      - name: Fetch macOS 27.3 (26C5035r) IPSW KernelCache & DeviceTree via HTTP Range
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu ipsw fetch
+
+      - name: Restore XNU object cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            UniXNU/out/orangepi4pro/macos-27.3-26C5035r/orangepi4pro_macos27/tree/build/xnu/ios-obj
+            UniXNU/out/orangepi4pro/macos-27.3-26C5035r/orangepi4pro_macos27/tree/build/xnu/obj
+            UniXNU/out/orangepi4pro/macos-27.3-26C5035r/orangepi4pro_macos27/tree/.cache/fakeroot
+          key: opi4pro-xnu-${{ env.UNIXNU_COMMIT }}-${{ hashFiles('UniXNU-orangepi4pro/board.toml', 'UniXNU-orangepi4pro/configs/**', 'UniXNU-orangepi4pro/soc/**', 'UniXNU-orangepi4pro/patches/**') }}
+          restore-keys: |
+            opi4pro-xnu-${{ env.UNIXNU_COMMIT }}-
+
+      - name: Compile & prelink native XNU macOS 27.3 kernel (16 KiB pages)
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu build kernel
+          ls -lh "$UNIXNU_OUT_DIR/kernel/kernel.macho" "$UNIXNU_OUT_DIR/kernel/kernel.json"
+
+      - name: Build ARM64 UEFI bootloaders (UniXNU.efi & DarwinBoot.efi)
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu build package --target RELEASE
+          TARGET=RELEASE \
+          UNIXNU_EDK2="$UNIXNU_OUT_DIR/tree/refer/edk2" \
+          CONF_PATH="$UNIXNU_OUT_DIR/package/Build/Conf" \
+          CLANG_BIN="$UNIXNU_OUT_DIR/toolchain/" \
+          JOBS="$(sysctl -n hw.ncpu)" \
+          bash "$UNIXNU_OUT_DIR/tree/scripts/build-darwinboot.sh"
+
+          UNIXNU_EFI="$(find "$UNIXNU_OUT_DIR/package/Build/Out" -name 'UniXNU.efi' | head -n 1)"
+          DARWINBOOT_EFI="$(find "$UNIXNU_OUT_DIR/tree" -name 'DarwinBoot.efi' | head -n 1)"
+          if [ -z "$UNIXNU_EFI" ] || [ -z "$DARWINBOOT_EFI" ]; then
+            echo "ERROR: Missing EFI binary (UniXNU.efi=$UNIXNU_EFI, DarwinBoot.efi=$DARWINBOOT_EFI)" >&2
+            exit 1
+          fi
+          ls -lh "$UNIXNU_EFI" "$DARWINBOOT_EFI"
+          echo "UNIXNU_EFI=$UNIXNU_EFI" >> "$GITHUB_ENV"
+          echo "DARWINBOOT_EFI=$DARWINBOOT_EFI" >> "$GITHUB_ENV"
+
+      - name: Package Orange Pi 4 Pro macOS 27.3 UEFI ESP image & artifacts
+        run: |
+          set -euo pipefail
+          python3 UniXNU-orangepi4pro/scripts/pack-esp.py \
+            --unixnu-root "$GITHUB_WORKSPACE/UniXNU" \
+            --device-root "$GITHUB_WORKSPACE/UniXNU-orangepi4pro" \
+            --unixnu-efi "$UNIXNU_EFI" \
+            --darwinboot-efi "$DARWINBOOT_EFI" \
+            --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
+            --unique-chip-id "$UNIQUE_CHIP_ID" \
+            --output-dir "$GITHUB_WORKSPACE/dist"
+
+          xz -6 -T0 -k "$GITHUB_WORKSPACE/dist/orangepi4pro-macos27-uefi-esp.img"
+          (cd "$GITHUB_WORKSPACE/dist" && shasum -a 256 orangepi4pro-macos27-uefi-esp.img.xz >> SHA256SUMS.txt)
+          rm -f "$GITHUB_WORKSPACE/dist/orangepi4pro-macos27-uefi-esp.img"
+          ls -lh "$GITHUB_WORKSPACE/dist/"
+
+      - name: Collect build logs on failure
+        if: failure()
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/fail-logs"
+          find "$GITHUB_WORKSPACE/UniXNU/out" -path '*/logs/*.log' -exec cp {} "$GITHUB_WORKSPACE/fail-logs/" \; || true
+          for f in "$GITHUB_WORKSPACE/fail-logs/"*.log; do
+            [ -f "$f" ] || continue
+            echo "=== TAIL $f ==="
+            tail -n 60 "$f" || true
+          done
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opi4pro-macos27-failure-logs
+          path: fail-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload compiled macOS 27.3 ESP image & kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: orangepi4pro-unixnu-macos27-uefi
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'push' || inputs.publish_release == true || github.event.inputs.publish_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'opi4pro-macos27-uefi-latest' }}
+          name: "Orange Pi 4 Pro Bare-Metal UniXNU macOS 27.3 (26C5035r)"
+          body: |
+            Clean bare-metal **[UniXNU](https://github.com/UniXNU/UniXNU)** build of **macOS 27.3 (`26C5035r`)** for **Orange Pi 4 Pro (Allwinner A733 / `sun60i-a733`)** — native Apple XNU Darwin kernel (`xnu-12377.121.6`, 16 KiB pages) + ARM64 UEFI (`UniXNU.efi` + `DarwinBoot.efi`), **zero iDroid / zero HLE**.
+
+            ### Included Files
+            - `orangepi4pro-macos27-uefi-esp.img.xz` — Bootable FAT32 UEFI ESP volume containing `EFI/BOOT/BOOTAA64.EFI` (`UniXNU.efi`), `EFI/UniXNU/unixnu.toml`, `DarwinBoot.efi`, `kernel.macho`, and `kernel.macho.adt`
+            - `orangepi4pro-macos27-uefi-esp.zip` — Portable `EFI/` directory archive
+            - `kernel.macho` — Prelinked native XNU macOS 27.3 (`26C5035r`) kernel for Allwinner A733
+            - `kernel.macho.adt` — Compiled Orange Pi 4 Pro Allwinner A733 Apple Device Tree (`GICv3 @ 0x03400000`, `24 MHz` timer, `8 cores`, `DW UART0`, `12 GiB LPDDR5`)
+            - `UniXNU.efi`, `DarwinBoot.efi`, `hardware.dtb`, `unixnu.toml`, `manifest.json`, `SHA256SUMS.txt`
+          files: |
+            dist/orangepi4pro-macos27-uefi-esp.img.xz
+            dist/orangepi4pro-macos27-uefi-esp.zip
+            dist/kernel.macho
+            dist/kernel.macho.adt
+            dist/UniXNU.efi
+            dist/DarwinBoot.efi
+            dist/manifest.json
+            dist/SHA256SUMS.txt

@@ -1,0 +1,11 @@
+local.toml
+out/
+*.img
+*.img.xz
+*.zip
+*.macho
+*.adt
+*.dtb
+__pycache__/
+*.pyc
+.DS_Store

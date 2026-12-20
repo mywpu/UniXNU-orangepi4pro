@@ -1,0 +1,88 @@
+# Orange Pi 4 Pro (Allwinner A733 / sun60i-a733) — Clean Bare-Metal UniXNU macOS 27.3 Board Profile
+schema_version = 2
+
+[board]
+name = "orangepi4pro"
+soc = "Allwinner A733"
+soc_source = "sun60i-a733"
+os_profile = "macos-27.3-26C5035r"
+description = "Orange Pi 4 Pro (Allwinner A733, 2x Cortex-A76 + 6x Cortex-A55, 12 GiB LPDDR5): native bare-metal UniXNU macOS 27.3 (26C5035r) bring-up via ARM64 UEFI (zero iDroid)"
+kit = "orangepi4pro"
+example = false
+
+[arch]
+page_size = 16384
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "XnuPrelink",
+  "DarwinBoot",
+]
+
+[kernel]
+defconfig = "orangepi4pro_macos27_defconfig"
+config_fragments = [
+  "arch:configs/common.config",
+  "soc:configs/sun60i-a733.config",
+  "os:configs/macos.config",
+]
+patch_series = [
+  "arch:patches/xnu/series",
+  "soc:patches/xnu/series",
+  "os:patches/xnu/series",
+  "device:patches/xnu/series",
+]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+]
+
+[device_tree]
+source = "device:dts/orangepi4pro.dts"
+include_dirs = ["soc:dts", "device:dts"]
+
+[adt.chosen.u32]
+# Allwinner A733 has no Apple CTRR hardware.
+kernel-ctrr-to-be-enabled = 0
+
+[adt.defaults.u32]
+# Core sleep/suspend not implemented on Orange Pi 4 Pro bring-up.
+sleep-disabled = 1
+# No Apple PMGR, SEP, or DCP hardware: advertise virtual platform so AMFI does not
+# stall waiting for ApplePMGRNub and watchdogd exits cleanly.
+vmm-present = 1
+"kern.maxvnodes" = 65536
+
+[payload]
+volume = "OPI4MAC"
+size_mib = 192
+loader = "driver"
+title = "UniXNU macOS 27.3 (Orange Pi 4 Pro A733)"
+dram_size = "0x300000000"
+panic_screen = false
+kernel_args = [
+  "-v",
+  "serial=3",
+  "vc-text=1",
+  "debug=0x14e",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "use_contiguous_hint=0",
+  "acm_fastsim=1",
+  "smp=1",
+  "armcpu-self-ipi=1",
+  "exec-log=1",
+]
+
+[payload.adt]
+chip_id = "0x8103"
+unique_chip_id = "required"
+# 4 GiB contiguous kernel-owned memory window cleanly inside 12 GiB LPDDR5 bank.
+owned_memory_size = "0x100000000"
+packed_data_ramdisk = false
+loader_inputs = true

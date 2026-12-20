@@ -1,0 +1,14 @@
+schema_version = 2
+
+[soc]
+name = "sun60i-a733"
+description = "Allwinner A733 (sun60i-a733): 2x Cortex-A76 + 6x Cortex-A55 ARMv8.2-A, GICv3 @ 0x03400000, 24 MHz Generic Timer, Synopsys DW APB UART"
+hardware_source = "https://github.com/mywpu/orangepi-4pro-armbian (arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi, Linux 7.1.5)"
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "XnuPrelink",
+  "DarwinBoot",
+]

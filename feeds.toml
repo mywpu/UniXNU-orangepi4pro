@@ -1,0 +1,5 @@
+# Local Allwinner A733 (sun60i-a733) SoC profile shipped inside this repository.
+[[source]]
+name = "sun60i-a733"
+kind = "soc"
+local = "soc/sun60i-a733"
