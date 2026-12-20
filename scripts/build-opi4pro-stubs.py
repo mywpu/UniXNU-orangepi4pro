@@ -43,6 +43,10 @@ volatile int native_gpu_addon_stage = 0;
 volatile int native_owner_root_accepted = 0;
 volatile dev_t native_owner_root_mount_device = -1;
 
+/* Bound to AMFI's PAGE_SHIFT_CONST GOT slot by XnuPrelink fileset-26C5035r-symbols.json
+ * (14 = 16 KiB kernel stack alignment, matching CONFIG_XNU_ARM64_16K_PAGES=y). */
+int unixnu_kernel_stack_shift = 14;
+
 }
 """
 
