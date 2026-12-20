@@ -14,17 +14,7 @@ on:
         type: boolean
   push:
     branches: ["main"]
-    paths:
-      - "board.toml"
-      - "feeds.toml"
-      - "configs/**"
-      - "dts/**"
-      - "soc/**"
-      - "patches/**"
-      - "scripts/**"
-      - ".github/workflows/build-macos27.yml"
-  tags:
-    - "v*"
+    tags: ["v*"]
 
 permissions:
   contents: write
