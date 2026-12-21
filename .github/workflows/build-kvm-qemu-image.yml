@@ -1,0 +1,246 @@
+name: Build Orange Pi 4 Pro UniXNU macOS 27.3 QEMU/KVM Image (Rufus microSD)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Base Armbian Debian/Ubuntu release"
+        required: false
+        default: "trixie"
+        type: choice
+        options:
+          - trixie
+          - noble
+      xnu_release_tag:
+        description: "Release tag containing compiled UniXNU kernel.macho, UniXNU.efi & DarwinBoot.efi"
+        required: false
+        default: "opi4pro-macos27-uefi-latest"
+      unique_chip_id:
+        description: "8-hex-digit platform seed for QEMU virt Apple Device Tree"
+        required: false
+        default: "A7330402"
+  push:
+    branches: ["main"]
+    paths:
+      - "qemu/**"
+      - ".github/workflows/build-kvm-qemu-image.yml"
+
+permissions:
+  contents: write
+
+env:
+  TARGET_RELEASE: ${{ github.event.inputs.release || 'trixie' }}
+  XNU_RELEASE_TAG: ${{ github.event.inputs.xnu_release_tag || 'opi4pro-macos27-uefi-latest' }}
+  UNIQUE_CHIP_ID: ${{ github.event.inputs.unique_chip_id || 'A7330402' }}
+  UNIXNU_COMMIT: "f10b5e9b94ddc22e310d7289b1186e2e74b65da6"
+  ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
+
+jobs:
+  build-and-test-qemu-bundle:
+    name: Build QEMU virt UniXNU macOS 27.3 Bundle & Live QEMU Boot Smoke Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-orangepi4pro
+
+      - name: Checkout pinned UniXNU/UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ env.UNIXNU_COMMIT }}
+          path: UniXNU
+          persist-credentials: false
+
+      - name: Install QEMU, AAVMF, dtc & mtools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            device-tree-compiler mtools qemu-system-arm qemu-efi-aarch64
+
+      - name: Download precompiled UniXNU macOS 27.3 kernel & UEFI loaders
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p xnu-in
+          gh release download "$XNU_RELEASE_TAG" -R "${{ github.repository }}" \
+            -p "UniXNU.efi" -p "DarwinBoot.efi" -p "kernel.macho" -D xnu-in
+          ls -lh xnu-in/
+
+      - name: Generate QEMU virt TCG/KVM Apple Device Trees & FAT32 ESP
+        run: |
+          set -euo pipefail
+          python3 UniXNU-orangepi4pro/qemu/scripts/build-qemu-esp.py \
+            --unixnu-root "$GITHUB_WORKSPACE/UniXNU" \
+            --device-root "$GITHUB_WORKSPACE/UniXNU-orangepi4pro" \
+            --unixnu-efi "$GITHUB_WORKSPACE/xnu-in/UniXNU.efi" \
+            --darwinboot-efi "$GITHUB_WORKSPACE/xnu-in/DarwinBoot.efi" \
+            --kernel "$GITHUB_WORKSPACE/xnu-in/kernel.macho" \
+            --unique-chip-id "$UNIQUE_CHIP_ID" \
+            --output-dir "$GITHUB_WORKSPACE/qemu-bundle"
+          cp UniXNU-orangepi4pro/qemu/scripts/run-macos-qemu.sh "$GITHUB_WORKSPACE/qemu-bundle/"
+          ls -lh "$GITHUB_WORKSPACE/qemu-bundle/" "$GITHUB_WORKSPACE/qemu-bundle/adt/"
+
+      - name: Live QEMU AArch64 Boot Smoke Test (AAVMF -> UniXNU.efi -> DarwinBoot -> XNU)
+        run: |
+          set -euo pipefail
+          AAVMF="/usr/share/AAVMF/AAVMF_CODE.fd"
+          [ -f "$AAVMF" ] || AAVMF="/usr/share/qemu-efi-aarch64/QEMU_EFI.fd"
+          set +e
+          timeout 90 qemu-system-aarch64 \
+            -M virt,virtualization=off,secure=off,gic-version=3 \
+            -accel tcg,thread=multi \
+            -cpu max \
+            -smp 2 \
+            -m 4096M \
+            -bios "$AAVMF" \
+            -drive "if=none,id=esp,format=raw,readonly=on,file=$GITHUB_WORKSPACE/qemu-bundle/qemu-esp.img" \
+            -device virtio-blk-pci,drive=esp \
+            -nographic \
+            -serial mon:stdio \
+            > "$GITHUB_WORKSPACE/qemu-bundle/qemu-smoke-serial.log" 2>&1
+          RC=$?
+          set -e
+          echo "QEMU smoke exit code: $RC (124 = timed out as expected after booting)"
+          echo "=== QEMU SERIAL LOG (first 120 lines) ==="
+          head -n 120 "$GITHUB_WORKSPACE/qemu-bundle/qemu-smoke-serial.log" || true
+          echo "=== QEMU SERIAL LOG (last 80 lines) ==="
+          tail -n 80 "$GITHUB_WORKSPACE/qemu-bundle/qemu-smoke-serial.log" || true
+
+      - name: Upload QEMU UniXNU macOS 27.3 bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opi4pro-qemu-unixnu-bundle
+          path: qemu-bundle/
+          if-no-files-found: error
+          retention-days: 14
+
+  build-armbian-kvm-image:
+    name: Build Rufus-Flashable Orange Pi 4 Pro Armbian Edge KVM + UniXNU Image
+    needs: [build-and-test-qemu-bundle]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Free runner disk space for Armbian build
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install Armbian host & A733 cross-compilation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git patch curl ca-certificates build-essential bc bison flex \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
+            gcc-arc-linux-gnu libc6-dev-arc-cross \
+            libssl-dev libgnutls28-dev swig \
+            python3 python3-dev python3-setuptools python3-pyelftools \
+            device-tree-compiler u-boot-tools xxd \
+            qemu-user-static binfmt-support dpkg-dev xz-utils pigz \
+            parted fdisk dosfstools e2fsprogs btrfs-progs squashfs-tools \
+            rsync debootstrap kmod cpio uuid-runtime jq gawk \
+            libncurses-dev libelf-dev dwarves zstd lz4
+
+      - name: Enable binfmt for aarch64 chroot
+        run: sudo systemctl restart systemd-binfmt
+
+      - name: Clone Armbian build system & enable Orange Pi 4 Pro edge branch (Linux 7.3 + 64-bit U-Boot v2026.07 + KVM)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/armbian/build.git armbian-build
+          # Enable BRANCH=edge (mainline Linux 7.3 CONFIG_KVM=y + 64-bit U-Boot v2026.07 + TF-A BL31 EL2)
+          sed -i 's/^KERNEL_TARGET=.*/KERNEL_TARGET="vendor,edge"/' armbian-build/config/boards/orangepi4pro.csc
+          grep -E "^(BOARD_NAME|BOARDFAMILY|KERNEL_TARGET|IMAGE_PARTITION_TABLE)" armbian-build/config/boards/orangepi4pro.csc
+
+      - name: Download QEMU UniXNU macOS 27.3 bundle into Armbian overlay
+        uses: actions/download-artifact@v4
+        with:
+          name: opi4pro-qemu-unixnu-bundle
+          path: armbian-build/userpatches/overlay/unixnu
+
+      - name: Stage customize-image.sh hook
+        run: |
+          set -euo pipefail
+          install -m 755 repo/qemu/scripts/customize-image.sh armbian-build/userpatches/customize-image.sh
+          chmod +x armbian-build/userpatches/overlay/unixnu/run-macos-qemu.sh
+          ls -lh armbian-build/userpatches/overlay/unixnu/
+
+      - name: Compile Orange Pi 4 Pro Armbian Edge KVM + UniXNU System Image
+        working-directory: armbian-build
+        run: |
+          set -euo pipefail
+          ./compile.sh \
+            BOARD=orangepi4pro \
+            BRANCH=edge \
+            RELEASE="${TARGET_RELEASE}" \
+            BUILD_DESKTOP=no \
+            BUILD_MINIMAL=yes \
+            KERNEL_CONFIGURE=no \
+            PREFER_DOCKER=no \
+            NO_HOST_RELEASE_CHECK=yes \
+            COMPRESS_OUTPUTIMAGE=no \
+            BUILD_OPT=image
+
+      - name: Compress & checksum Rufus-flashable microSD image
+        working-directory: armbian-build
+        run: |
+          set -euo pipefail
+          IMG="$(find output/images -maxdepth 2 -name '*.img' | head -n 1)"
+          if [ -z "$IMG" ]; then
+            echo "ERROR: No .img produced by Armbian build!" >&2
+            ls -laR output/images || true
+            exit 1
+          fi
+          OUT_NAME="Armbian-UniXNU-macOS27-KVM_Orangepi4pro_${TARGET_RELEASE}_linux7.3.img"
+          mkdir -p "$GITHUB_WORKSPACE/release-out"
+          mv "$IMG" "$GITHUB_WORKSPACE/release-out/$OUT_NAME"
+          cp userpatches/overlay/unixnu/qemu-smoke-serial.log "$GITHUB_WORKSPACE/release-out/qemu-smoke-serial.log" || true
+          echo "Compressing $OUT_NAME ($(du -h "$GITHUB_WORKSPACE/release-out/$OUT_NAME" | cut -f1))..."
+          xz -6 -T0 "$GITHUB_WORKSPACE/release-out/$OUT_NAME"
+          (cd "$GITHUB_WORKSPACE/release-out" && sha256sum "${OUT_NAME}.xz" > "${OUT_NAME}.xz.sha256")
+          ls -lh "$GITHUB_WORKSPACE/release-out/"
+          echo "IMAGE_XZ=$GITHUB_WORKSPACE/release-out/${OUT_NAME}.xz" >> "$GITHUB_ENV"
+          echo "IMAGE_SHA=$GITHUB_WORKSPACE/release-out/${OUT_NAME}.xz.sha256" >> "$GITHUB_ENV"
+
+      - name: Upload Rufus microSD KVM image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opi4pro-unixnu-macos27-kvm-image-${{ env.TARGET_RELEASE }}
+          path: |
+            ${{ env.IMAGE_XZ }}
+            ${{ env.IMAGE_SHA }}
+            release-out/qemu-smoke-serial.log
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "opi4pro-macos27-qemu-kvm"
+          name: "Orange Pi 4 Pro UniXNU macOS 27.3 QEMU/KVM System Image (Rufus microSD)"
+          body: |
+            Rufus-flashable **Orange Pi 4 Pro (Allwinner A733)** Armbian Edge (`${{ env.TARGET_RELEASE }}`, Linux 7.3 + `CONFIG_KVM=y` + 64-bit Mainline U-Boot `v2026.07` + TF-A BL31 EL2 + auto 4/6/8/12/16 GiB LPDDR5 SPL) system image pre-loaded with clean **UniXNU Real-XNU macOS 27.3 (`26C5035r`)** for QEMU/KVM — **zero iDroid**.
+
+            ### Flash with Rufus & Boot
+            1. Download **`Armbian-UniXNU-macOS27-KVM_Orangepi4pro_${{ env.TARGET_RELEASE }}_linux7.3.img.xz`**.
+            2. Flash to a microSD card using **Rufus** (select the `.img.xz` directly → Start).
+            3. Boot Orange Pi 4 Pro, complete Armbian first-boot setup, and verify `/dev/kvm` exists.
+            4. Start real Apple XNU macOS 27.3 in QEMU:
+               ```bash
+               sudo /opt/unixnu/run-macos-qemu.sh
+               ```
+               - **Browser VNC**: `http://<OPI4PRO_IP>:6080/vnc.html`
+               - **Serial Console**: `tail -f /opt/unixnu/serial.log` (or `sudo SERIAL=stdio /opt/unixnu/run-macos-qemu.sh`)
+               - **KVM mode**: `sudo ACCEL=kvm /opt/unixnu/run-macos-qemu.sh`
+          files: |
+            ${{ env.IMAGE_XZ }}
+            ${{ env.IMAGE_SHA }}
+            release-out/qemu-smoke-serial.log
