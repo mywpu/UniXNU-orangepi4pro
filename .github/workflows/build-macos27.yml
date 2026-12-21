@@ -229,7 +229,8 @@ jobs:
           make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           grep -E "^CONFIG_(EFI_LOADER|CMD_BOOTEFI|EFI_BOOTMGR|BOOTMETH_EFI|DM_VIDEO|VIDEO)=" u-boot/.config || true
           make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- ARC_CROSS_COMPILE=arc-linux-gnu- \
-            BL31=bl31.bin BINMAN_ALLOW_MISSING=1 -j"$(nproc)" u-boot-sunxi-with-spl.bin
+            BL31=bl31.bin BINMAN_ALLOW_MISSING=1 -j"$(nproc)"
+          test -f u-boot/u-boot-sunxi-with-spl.bin
           mkdir -p out-uboot
           cp u-boot/u-boot-sunxi-with-spl.bin atf/build/sun60i_a733/debug/bl31.bin out-uboot/
           ls -lh out-uboot/
