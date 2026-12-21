@@ -204,7 +204,7 @@ jobs:
           git clone --depth 1 --branch a733 https://github.com/jernejsk/arm-trusted-firmware.git atf
           for p in armbian-patches/patch/atf/atf-sun60iw2-edge/*.patch; do
             echo "Applying ATF patch: $(basename "$p")"
-            git -C atf apply "$p"
+            git -C atf apply --whitespace=nowarn "$PWD/$p"
           done
           make -C atf CROSS_COMPILE=aarch64-linux-gnu- PLAT=sun60i_a733 DEBUG=1 -j"$(nproc)" bl31
           ls -lh atf/build/sun60i_a733/debug/bl31.bin
@@ -215,7 +215,7 @@ jobs:
           git clone --depth 1 --branch v2026.07 https://github.com/u-boot/u-boot.git u-boot
           for p in armbian-patches/patch/u-boot/v2026.07-sun60iw2-edge/*.patch; do
             echo "Applying U-Boot patch: $(basename "$p")"
-            git -C u-boot apply "$p"
+            git -C u-boot apply --whitespace=nowarn "$PWD/$p"
           done
           cp atf/build/sun60i_a733/debug/bl31.bin u-boot/bl31.bin
           make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- orangepi_4_pro_defconfig
