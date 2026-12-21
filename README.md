@@ -16,14 +16,24 @@ Clean bare-metal **[UniXNU](https://github.com/UniXNU/UniXNU)** port of **macOS 
 
 ## What GitHub Actions Compiles
 
-The workflow [`.github/workflows/build-macos27.yml`](.github/workflows/build-macos27.yml) runs on Apple Silicon (`macos-26`) and produces:
+The workflow [`.github/workflows/build-macos27.yml`](.github/workflows/build-macos27.yml) runs on GitHub Actions (`macos-26` + `ubuntu-24.04`) and produces:
 
-1. **`kernel.macho`** — Native prelinked Apple XNU Darwin kernel (`macos-27.3-26C5035r`, 16 KiB pages) linked with `ArmDTPlatform`, `ArmCpu`, `corecrypto`, and `libpthread`.
-2. **`UniXNU.efi` & `DarwinBoot.efi`** — ARM64 UEFI boot manager (`EFI/BOOT/BOOTAA64.EFI`) and XNU UEFI loader (`EFI/UniXNU/Payloads/DarwinBoot.efi`).
-3. **`kernel.macho.adt`** — Compiled Orange Pi 4 Pro Allwinner A733 Apple Device Tree (`sun60i-a733`).
-4. **`orangepi4pro-macos27-uefi-esp.img.xz`** & **`.zip`** — Ready-to-flash FAT32 UEFI ESP image + `EFI/` archive.
+1. **`orangepi4pro-macos27-sdcard.img.xz`** — **All-in-one Rufus-flashable microSD card image** combining:
+   - **64-bit Mainline U-Boot `v2026.07` + TF-A BL31 (`sun60i_a733`)** at 8 KiB (`u-boot-sunxi-with-spl.bin`) with open-source auto-geometry 4/6/8/12/16 GiB LPDDR5 SPL DRAM init, HDMI DE3.5 GOP, and full ARM64 UEFI `EFI_LOADER`
+   - Bootable FAT32 EFI System Partition with `boot.scr` auto-launching `EFI/BOOT/BOOTAA64.EFI`
+2. **`kernel.macho`** — Native prelinked Apple XNU Darwin kernel (`macos-27.3-26C5035r`, 16 KiB pages) linked with `ArmDTPlatform`, `ArmCpu`, `corecrypto`, and `libpthread`.
+3. **`UniXNU.efi` & `DarwinBoot.efi`** — ARM64 UEFI boot manager (`EFI/BOOT/BOOTAA64.EFI`) and XNU UEFI loader (`EFI/UniXNU/Payloads/DarwinBoot.efi`).
+4. **`kernel.macho.adt`** — Compiled Orange Pi 4 Pro Allwinner A733 Apple Device Tree (`sun60i-a733`).
+5. **`orangepi4pro-macos27-uefi-esp.img.xz`** & **`.zip`** — Standalone FAT32 UEFI ESP volume / `EFI/` archive.
+
+## Flash with Rufus (microSD)
+
+1. Download **`orangepi4pro-macos27-sdcard.img.xz`** from [Releases](https://github.com/mywpu/UniXNU-orangepi4pro/releases/tag/opi4pro-macos27-uefi-latest).
+2. Open **Rufus** → select your microSD card → choose `orangepi4pro-macos27-sdcard.img.xz` → click **Start**.
+3. Insert the microSD card into Orange Pi 4 Pro, connect HDMI and/or 3.3V USB-TTL serial (`115200 8N1` on UART0), and power on.
+4. Mainline U-Boot `v2026.07` automatically boots `boot.scr` → `UniXNU.efi` → `DarwinBoot.efi` → `kernel.macho`.
 
 ## Current Bring-Up Scope
 
-- **Stage 1 (Kernel + UEFI Bring-Up):** Compiles real XNU `kernel.macho`, UEFI loaders, and Allwinner A733 ADT (`GICv3`, `24 MHz` timer, `PSCI`, `DW UART0`, 12 GiB DRAM).
-- **Remaining Hardware Work for Full Bare-Metal Desktop:** Orange Pi 4 Pro needs an ARM64 UEFI firmware (U-Boot `EFI_LOADER` or EDK2) to execute `EFI/BOOT/BOOTAA64.EFI`, and XNU storage/input/GPU kexts for Allwinner A733 (`sunxi-mmc` or PCIe NVMe, USB xHCI, PowerVR BXM-4-64) to mount APFS rootfs and drive peripherals on bare metal.
+- **Stage 1 (Kernel + 64-bit UEFI Bring-Up):** Boots straight from microSD into 64-bit U-Boot `v2026.07` UEFI → `UniXNU.efi` → `DarwinBoot.efi` → real Apple XNU `kernel.macho` (`GICv3`, `24 MHz` timer, `PSCI`, `DW UART0`, `12 GiB` LPDDR5).
+- **Remaining Hardware Work for Full Bare-Metal Desktop:** XNU storage/input/GPU kexts for Allwinner A733 (`sunxi-mmc` or PCIe NVMe, USB xHCI, PowerVR BXM-4-64) are still required to mount an APFS root volume and drive desktop peripherals natively on bare metal.

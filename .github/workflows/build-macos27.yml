@@ -8,7 +8,7 @@ on:
         required: false
         default: "A7330401"
       publish_release:
-        description: "Publish compiled ESP image & XNU kernel to GitHub Releases"
+        description: "Publish compiled Rufus SD image, ESP & XNU kernel to GitHub Releases"
         required: false
         default: true
         type: boolean
@@ -173,6 +173,127 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  build-uboot-a733:
+    name: Build 64-bit U-Boot v2026.07 + TF-A BL31 (UEFI + HDMI + LPDDR5)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Install cross-compilation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git patch build-essential bc bison flex \
+            gcc-aarch64-linux-gnu gcc-arc-linux-gnu \
+            libssl-dev libgnutls28-dev swig \
+            python3 python3-dev python3-setuptools python3-pyelftools \
+            device-tree-compiler u-boot-tools xxd
+
+      - name: Fetch Armbian Allwinner A733 ATF & U-Boot v2026.07 patches
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/armbian/build.git armbian-patches
+          git -C armbian-patches sparse-checkout set \
+            patch/atf/atf-sun60iw2-edge \
+            patch/u-boot/v2026.07-sun60iw2-edge
+          ls -la armbian-patches/patch/atf/atf-sun60iw2-edge/
+          ls -la armbian-patches/patch/u-boot/v2026.07-sun60iw2-edge/ | head -n 45
+
+      - name: Build TF-A BL31 for Allwinner A733 (sun60i_a733)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch a733 https://github.com/jernejsk/arm-trusted-firmware.git atf
+          for p in armbian-patches/patch/atf/atf-sun60iw2-edge/*.patch; do
+            echo "Applying ATF patch: $(basename "$p")"
+            git -C atf apply "$p"
+          done
+          make -C atf CROSS_COMPILE=aarch64-linux-gnu- PLAT=sun60i_a733 DEBUG=1 -j"$(nproc)" bl31
+          ls -lh atf/build/sun60i_a733/debug/bl31.bin
+
+      - name: Build mainline 64-bit U-Boot v2026.07 (orangepi_4_pro_defconfig + EFI_LOADER)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v2026.07 https://github.com/u-boot/u-boot.git u-boot
+          for p in armbian-patches/patch/u-boot/v2026.07-sun60iw2-edge/*.patch; do
+            echo "Applying U-Boot patch: $(basename "$p")"
+            git -C u-boot apply "$p"
+          done
+          cp atf/build/sun60i_a733/debug/bl31.bin u-boot/bl31.bin
+          make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- orangepi_4_pro_defconfig
+          # Ensure full 64-bit ARM64 UEFI EFI_LOADER & standard EFI boot support
+          u-boot/scripts/config --file u-boot/.config \
+            --enable EFI_LOADER \
+            --enable CMD_BOOTEFI \
+            --enable EFI_BOOTMGR \
+            --enable BOOTMETH_EFI \
+            --enable CMD_BOOTEFI_BOOTMGR
+          make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -E "^CONFIG_(EFI_LOADER|CMD_BOOTEFI|EFI_BOOTMGR|BOOTMETH_EFI|DM_VIDEO|VIDEO)=" u-boot/.config || true
+          make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- ARC_CROSS_COMPILE=arc-linux-gnu- \
+            BL31=bl31.bin BINMAN_ALLOW_MISSING=1 -j"$(nproc)" u-boot-sunxi-with-spl.bin
+          mkdir -p out-uboot
+          cp u-boot/u-boot-sunxi-with-spl.bin atf/build/sun60i_a733/debug/bl31.bin out-uboot/
+          ls -lh out-uboot/
+
+      - name: Upload 64-bit U-Boot SPL+BL31 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opi4pro-uboot-uefi
+          path: out-uboot/
+          if-no-files-found: error
+          retention-days: 14
+
+  package-rufus-sdcard:
+    name: Assemble Rufus-Flashable microSD Image (Orange Pi 4 Pro)
+    needs: [build-unixnu-macos27, build-uboot-a733]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Orange Pi 4 Pro UniXNU board repository
+        uses: actions/checkout@v4
+
+      - name: Install image assembly tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mtools fdisk u-boot-tools xz-utils
+
+      - name: Download UniXNU macOS 27.3 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: orangepi4pro-unixnu-macos27-uefi
+          path: release-dist
+
+      - name: Download 64-bit U-Boot SPL+BL31 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: opi4pro-uboot-uefi
+          path: uboot-dist
+
+      - name: Compile U-Boot boot.scr & assemble Rufus-flashable SD card image
+        run: |
+          set -euo pipefail
+          mkimage -C none -A arm64 -T script -d scripts/boot.cmd release-dist/boot.scr
+          cp uboot-dist/u-boot-sunxi-with-spl.bin release-dist/u-boot-sunxi-with-spl.bin
+
+          python3 scripts/pack-sdcard.py \
+            --uboot-spl uboot-dist/u-boot-sunxi-with-spl.bin \
+            --esp-zip release-dist/orangepi4pro-macos27-uefi-esp.zip \
+            --boot-scr release-dist/boot.scr \
+            --output release-dist/orangepi4pro-macos27-sdcard.img
+
+          xz -6 -T0 release-dist/orangepi4pro-macos27-sdcard.img
+          (cd release-dist && sha256sum orangepi4pro-macos27-sdcard.img.xz u-boot-sunxi-with-spl.bin boot.scr >> SHA256SUMS.txt)
+          ls -lh release-dist/
+
+      - name: Upload Rufus-flashable SD card image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: orangepi4pro-macos27-rufus-sdcard
+          path: |
+            release-dist/orangepi4pro-macos27-sdcard.img.xz
+            release-dist/u-boot-sunxi-with-spl.bin
+            release-dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'push' || inputs.publish_release == true || github.event.inputs.publish_release == 'true'
         uses: softprops/action-gh-release@v2
@@ -180,20 +301,29 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'opi4pro-macos27-uefi-latest' }}
           name: "Orange Pi 4 Pro Bare-Metal UniXNU macOS 27.3 (26C5035r)"
           body: |
-            Clean bare-metal **[UniXNU](https://github.com/UniXNU/UniXNU)** build of **macOS 27.3 (`26C5035r`)** for **Orange Pi 4 Pro (Allwinner A733 / `sun60i-a733`)** — native Apple XNU Darwin kernel (`xnu-12377.121.6`, 16 KiB pages) + ARM64 UEFI (`UniXNU.efi` + `DarwinBoot.efi`), **zero iDroid / zero HLE**.
+            Clean bare-metal **[UniXNU](https://github.com/UniXNU/UniXNU)** build of **macOS 27.3 (`26C5035r`)** for **Orange Pi 4 Pro (Allwinner A733 / `sun60i-a733`)** — native Apple XNU Darwin kernel (`xnu-12377.121.6`, 16 KiB pages) + **64-bit Mainline U-Boot `v2026.07` (TF-A BL31 + HDMI GOP + UEFI `EFI_LOADER` + auto 4/6/8/12/16 GiB LPDDR5 SPL)**, **zero iDroid / zero HLE**.
+
+            ### Flash Directly to microSD with Rufus
+            1. Download **`orangepi4pro-macos27-sdcard.img.xz`**.
+            2. Open **Rufus** (or BalenaEtcher / Raspberry Pi Imager) → select your microSD card → select `orangepi4pro-macos27-sdcard.img.xz` → **Start**.
+            3. Insert the microSD card into your **Orange Pi 4 Pro** (connect HDMI and/or 3.3V USB-TTL serial on UART0 `115200 8N1`) and power on!
+            4. U-Boot `v2026.07` automatically runs `boot.scr` → `EFI/BOOT/BOOTAA64.EFI` (`UniXNU.efi`) → `DarwinBoot.efi` → `kernel.macho` + `kernel.macho.adt`.
 
             ### Included Files
-            - `orangepi4pro-macos27-uefi-esp.img.xz` — Bootable FAT32 UEFI ESP volume containing `EFI/BOOT/BOOTAA64.EFI` (`UniXNU.efi`), `EFI/UniXNU/unixnu.toml`, `DarwinBoot.efi`, `kernel.macho`, and `kernel.macho.adt`
-            - `orangepi4pro-macos27-uefi-esp.zip` — Portable `EFI/` directory archive
-            - `kernel.macho` — Prelinked native XNU macOS 27.3 (`26C5035r`) kernel for Allwinner A733
-            - `kernel.macho.adt` — Compiled Orange Pi 4 Pro Allwinner A733 Apple Device Tree (`GICv3 @ 0x03400000`, `24 MHz` timer, `8 cores`, `DW UART0`, `12 GiB LPDDR5`)
-            - `UniXNU.efi`, `DarwinBoot.efi`, `hardware.dtb`, `unixnu.toml`, `manifest.json`, `SHA256SUMS.txt`
+            - **`orangepi4pro-macos27-sdcard.img.xz`** — **All-in-one Rufus-flashable microSD card image** (MBR + 64-bit U-Boot SPL/BL31 at 8 KiB + FAT32 UEFI ESP with `boot.scr` & `UniXNU`)
+            - `u-boot-sunxi-with-spl.bin` — Standalone 64-bit Allwinner A733 U-Boot `v2026.07` + TF-A BL31 (write at 8 KiB)
+            - `orangepi4pro-macos27-uefi-esp.img.xz` / `.zip` — Standalone UEFI ESP partition / `EFI/` archive
+            - `kernel.macho` — Prelinked native XNU macOS 27.3 (`26C5035r`) kernel (16 KiB pages)
+            - `kernel.macho.adt` — Compiled Orange Pi 4 Pro Allwinner A733 Apple Device Tree
+            - `UniXNU.efi`, `DarwinBoot.efi`, `manifest.json`, `SHA256SUMS.txt`
           files: |
-            dist/orangepi4pro-macos27-uefi-esp.img.xz
-            dist/orangepi4pro-macos27-uefi-esp.zip
-            dist/kernel.macho
-            dist/kernel.macho.adt
-            dist/UniXNU.efi
-            dist/DarwinBoot.efi
-            dist/manifest.json
-            dist/SHA256SUMS.txt
+            release-dist/orangepi4pro-macos27-sdcard.img.xz
+            release-dist/u-boot-sunxi-with-spl.bin
+            release-dist/orangepi4pro-macos27-uefi-esp.img.xz
+            release-dist/orangepi4pro-macos27-uefi-esp.zip
+            release-dist/kernel.macho
+            release-dist/kernel.macho.adt
+            release-dist/UniXNU.efi
+            release-dist/DarwinBoot.efi
+            release-dist/manifest.json
+            release-dist/SHA256SUMS.txt
