@@ -12,7 +12,7 @@ echo "=== [UniXNU-QEMU-KVM] Customizing ${BOARD} (${LINUXFAMILY} / ${RELEASE}) i
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  qemu-system-arm qemu-efi-aarch64 qemu-utils \
+  qemu-system-arm qemu-efi-aarch64 qemu-utils ipxe-qemu \
   mtools python3 novnc websockify curl ca-certificates git
 
 mkdir -p /opt/unixnu/adt /opt/unixnu/esp /opt/unixnu/disks /etc/systemd/system

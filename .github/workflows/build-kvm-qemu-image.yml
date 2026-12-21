@@ -58,7 +58,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            device-tree-compiler mtools qemu-system-arm qemu-efi-aarch64
+            device-tree-compiler mtools qemu-system-arm qemu-efi-aarch64 ipxe-qemu
 
       - name: Download precompiled UniXNU macOS 27.3 kernel & UEFI loaders
         env:
@@ -99,6 +99,7 @@ jobs:
             -bios "$AAVMF" \
             -drive "if=none,id=esp,format=raw,readonly=on,file=$GITHUB_WORKSPACE/qemu-bundle/qemu-esp.img" \
             -device virtio-blk-pci,drive=esp \
+            -nic none \
             -nographic \
             -serial mon:stdio \
             > "$GITHUB_WORKSPACE/qemu-bundle/qemu-smoke-serial.log" 2>&1
@@ -202,8 +203,9 @@ jobs:
           fi
           OUT_NAME="Armbian-UniXNU-macOS27-KVM_Orangepi4pro_${TARGET_RELEASE}_linux7.3.img"
           mkdir -p "$GITHUB_WORKSPACE/release-out"
-          mv "$IMG" "$GITHUB_WORKSPACE/release-out/$OUT_NAME"
+          sudo mv "$IMG" "$GITHUB_WORKSPACE/release-out/$OUT_NAME"
           cp userpatches/overlay/unixnu/qemu-smoke-serial.log "$GITHUB_WORKSPACE/release-out/qemu-smoke-serial.log" || true
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/release-out"
           echo "Compressing $OUT_NAME ($(du -h "$GITHUB_WORKSPACE/release-out/$OUT_NAME" | cut -f1))..."
           xz -6 -T0 "$GITHUB_WORKSPACE/release-out/$OUT_NAME"
           (cd "$GITHUB_WORKSPACE/release-out" && sha256sum "${OUT_NAME}.xz" > "${OUT_NAME}.xz.sha256")
