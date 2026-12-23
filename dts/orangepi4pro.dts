@@ -6,6 +6,14 @@
 	model = "Orange Pi 4 Pro (Allwinner A733)";
 	compatible = "xunlong,orangepi-4-pro", "allwinner,sun60i-a733", "arm,v8";
 
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
 	// 12 GiB LPDDR5 at 0x40000000 (matching Orange Pi 4 Pro 12 GB Linux DTS).
 	memory@40000000 {
 		device_type = "memory";
@@ -13,7 +21,12 @@
 	};
 };
 
-// Enable UART0 (0x02500000, 115200n8) as early XNU serial console.
+// Enable UART0 (0x02500000, PB9 TX / PB10 RX, 115200n8) as early XNU serial console.
 &uart0 {
+	status = "okay";
+};
+
+// Enable SMHC0 (0x04020000, microSD) for SunxiMmc.kext bring-up.
+&mmc0 {
 	status = "okay";
 };

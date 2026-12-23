@@ -99,7 +99,8 @@
 			interrupts = <1 9 0x4>;
 		};
 
-		// UART0: Synopsys DesignWare APB UART (16550 compatible, 24 MHz, 32-bit MMIO registers)
+		// UART0: Synopsys DesignWare APB UART (PB9 TX / PB10 RX, 24 MHz, 32-bit MMIO).
+		// Confirmed primary console UART (stdout-path = "serial0:115200n8") in U-Boot v2026.07.
 		uart0: serial@2500000 {
 			compatible = "allwinner,sun60i-a733-uart", "snps,dw-apb-uart";
 			unixnu,adt-name = "uart16550";
@@ -109,13 +110,34 @@
 			status = "disabled";
 		};
 
-		// UART2: Orange Pi 4 Pro 3-pin debug serial header
+		// UART2: Auxiliary Synopsys DesignWare APB UART (24 MHz, 32-bit MMIO).
 		uart2: serial@2502000 {
 			compatible = "allwinner,sun60i-a733-uart", "snps,dw-apb-uart";
-			unixnu,adt-name = "uart16550";
+			unixnu,adt-name = "uart2";
 			reg = <0x0 0x02502000 0x0 0x400>;
 			reg-shift = <2>;
 			reg-io-width = <4>;
+			status = "disabled";
+		};
+
+		// SMHC0: Allwinner A733 microSD controller (NCAT2 divider, 4-bit bus, SPI 55).
+		// Interrupt property omitted intentionally to match UniXNU IODTMapInterruptsSharing rule.
+		mmc0: mmc@4020000 {
+			compatible = "allwinner,sun60i-a733-mmc", "allwinner,sun50i-a100-mmc";
+			unixnu,adt-name = "sdmmc0";
+			reg = <0x0 0x04020000 0x0 0x1000>;
+			bus-width = <4>;
+			max-frequency = <150000000>;
+			status = "disabled";
+		};
+
+		// SMHC2: Allwinner A733 eMMC controller (NCAT2 divider, 8-bit bus, SPI 57).
+		mmc2: mmc@4022000 {
+			compatible = "allwinner,sun60i-a733-emmc", "allwinner,sun50i-a100-emmc";
+			unixnu,adt-name = "emmc2";
+			reg = <0x0 0x04022000 0x0 0x1000>;
+			bus-width = <8>;
+			max-frequency = <150000000>;
 			status = "disabled";
 		};
 	};
