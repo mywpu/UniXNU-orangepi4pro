@@ -15,6 +15,11 @@ on:
   push:
     branches: ["main"]
     tags: ["v*"]
+    paths-ignore:
+      - "qemu/**"
+      - "README.md"
+      - "scripts/pack-macos-sdcard.py"
+      - ".github/workflows/build-kvm-qemu-image.yml"
 
 permissions:
   contents: write
@@ -281,7 +286,8 @@ jobs:
             --output release-dist/orangepi4pro-macos27-sdcard.img
 
           xz -6 -T0 release-dist/orangepi4pro-macos27-sdcard.img
-          (cd release-dist && sha256sum orangepi4pro-macos27-sdcard.img.xz u-boot-sunxi-with-spl.bin boot.scr >> SHA256SUMS.txt)
+          (cd release-dist && sha256sum orangepi4pro-macos27-sdcard.img.xz u-boot-sunxi-with-spl.bin boot.scr > SHA256SUMS-sdcard.txt)
+          (cd release-dist && cat SHA256SUMS-sdcard.txt >> SHA256SUMS.txt)
           ls -lh release-dist/
 
       - name: Upload Rufus-flashable SD card image artifact
@@ -291,7 +297,9 @@ jobs:
           path: |
             release-dist/orangepi4pro-macos27-sdcard.img.xz
             release-dist/u-boot-sunxi-with-spl.bin
+            release-dist/boot.scr
             release-dist/SHA256SUMS.txt
+            release-dist/SHA256SUMS-sdcard.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -313,13 +321,15 @@ jobs:
             ### Included Files
             - **`orangepi4pro-macos27-sdcard.img.xz`** — **All-in-one Rufus-flashable microSD card image** (MBR + 64-bit U-Boot SPL/BL31 at 8 KiB + FAT32 UEFI ESP with `boot.scr` & `UniXNU`)
             - `u-boot-sunxi-with-spl.bin` — Standalone 64-bit Allwinner A733 U-Boot `v2026.07` + TF-A BL31 (write at 8 KiB)
+            - `boot.scr` — Compiled U-Boot script that boots `EFI/BOOT/BOOTAA64.EFI`
             - `orangepi4pro-macos27-uefi-esp.img.xz` / `.zip` — Standalone UEFI ESP partition / `EFI/` archive
             - `kernel.macho` — Prelinked native XNU macOS 27.3 (`26C5035r`) kernel (16 KiB pages)
             - `kernel.macho.adt` — Compiled Orange Pi 4 Pro Allwinner A733 Apple Device Tree
-            - `UniXNU.efi`, `DarwinBoot.efi`, `manifest.json`, `SHA256SUMS.txt`
+            - `UniXNU.efi`, `DarwinBoot.efi`, `manifest.json`, `SHA256SUMS.txt`, `SHA256SUMS-sdcard.txt`
           files: |
             release-dist/orangepi4pro-macos27-sdcard.img.xz
             release-dist/u-boot-sunxi-with-spl.bin
+            release-dist/boot.scr
             release-dist/orangepi4pro-macos27-uefi-esp.img.xz
             release-dist/orangepi4pro-macos27-uefi-esp.zip
             release-dist/kernel.macho
@@ -328,3 +338,4 @@ jobs:
             release-dist/DarwinBoot.efi
             release-dist/manifest.json
             release-dist/SHA256SUMS.txt
+            release-dist/SHA256SUMS-sdcard.txt
