@@ -10,10 +10,35 @@
 struct sunxi_mmc_dev {
     volatile uint32_t *base;
     uint32_t rca;
+    uint64_t block_count;
     int high_capacity;   /* 1 = SDHC/SDXC (block addressing), 0 = SDSC (byte addressing) */
     int initialized;
     void (*udelay)(uint32_t us);
 };
+
+/*
+ * Parse 128-bit SD CSD (resp[0]=bits[31:0], resp[3]=bits[127:96] as returned by SMHC)
+ * into 512-byte block count. Supports both CSD v2.0 (SDHC/SDXC) and CSD v1.0 (SDSC).
+ */
+uint64_t sunxi_mmc_parse_csd_blocks(const uint32_t csd[4]) {
+    if (!csd) {
+        return 0;
+    }
+    uint32_t csd_structure = (csd[3] >> 30) & 0x3U;
+    if (csd_structure == 1U) {
+        /* CSD v2.0: C_SIZE is bits [69:48] -> csd[2][5:0] << 16 | csd[1][31:16] */
+        uint64_t c_size = ((uint64_t)(csd[2] & 0x3FU) << 16) | ((uint64_t)(csd[1] >> 16) & 0xFFFFU);
+        return (c_size + 1ULL) * 1024ULL;
+    }
+    /* CSD v1.0: READ_BL_LEN [83:80], C_SIZE [73:62], C_SIZE_MULT [49:47] */
+    uint32_t read_bl_len = (csd[2] >> 16) & 0xFU;
+    uint32_t c_size = ((csd[2] & 0x3FFU) << 2) | ((csd[1] >> 30) & 0x3U);
+    uint32_t c_size_mult = ((csd[1] >> 15) & 0x7U);
+    uint64_t mult = 1ULL << (c_size_mult + 2U);
+    uint64_t blocknr = ((uint64_t)c_size + 1ULL) * mult;
+    uint64_t block_len = 1ULL << read_bl_len;
+    return (blocknr * block_len) / SUNXI_MMC_BLOCK_SIZE;
+}
 
 static inline uint32_t mmc_readl(const struct sunxi_mmc_dev *dev, uint32_t off) {
     return dev->base[off >> 2];
@@ -224,6 +249,18 @@ int sunxi_mmc_card_init(struct sunxi_mmc_dev *dev) {
         return -6;
     }
     dev->rca = resp[0] & 0xFFFF0000U;
+
+    /* CMD9: SEND_CSD (must be issued in standby state before CMD7) */
+    if (sunxi_mmc_send_cmd(
+            dev, SD_CMD_SEND_CSD, dev->rca,
+            SMHC_CMD_RESP_EXPIRE | SMHC_CMD_LONG_RESPONSE | SMHC_CMD_CHK_RESP_CRC,
+            resp) != 0) {
+        return -9;
+    }
+    dev->block_count = sunxi_mmc_parse_csd_blocks(resp);
+    if (dev->block_count == 0) {
+        return -10;
+    }
 
     /* CMD7: SELECT_CARD */
     if (sunxi_mmc_send_cmd(

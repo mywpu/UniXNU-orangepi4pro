@@ -26,6 +26,7 @@ extern "C" {
 struct sunxi_mmc_dev {
     volatile uint32_t *base;
     uint32_t rca;
+    uint64_t block_count;
     int high_capacity;
     int initialized;
     void (*udelay)(uint32_t us);
@@ -117,13 +118,13 @@ bool NativeSunxiMmc::start(IOService *provider) {
         return false;
     }
 
-    /* Stage 1 default capacity placeholder (64 GiB) until CMD9 CSD parsing is added. */
-    fBlockCount = (64ULL * 1024ULL * 1024ULL * 1024ULL) / SUNXI_MMC_BLOCK_SIZE;
+    fBlockCount = fMmc.block_count;
 
     setProperty(kIOPropertyProtocolCharacteristicsKey,
                 OSDictionary::withCapacity(1));
     setProperty("Physical Interconnect", "SD");
-    IOLog("NativeSunxiMmc: SMHC0 ready (hc=%d, rca=0x%x)\n", fMmc.high_capacity, fMmc.rca);
+    IOLog("NativeSunxiMmc: SMHC0 ready (hc=%d, rca=0x%x, blocks=%llu)\n",
+          fMmc.high_capacity, fMmc.rca, static_cast<unsigned long long>(fBlockCount));
 
     registerService();
     return true;

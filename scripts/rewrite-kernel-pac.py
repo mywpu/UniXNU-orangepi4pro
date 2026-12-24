@@ -48,9 +48,18 @@ def _collect_macho_exec_sections(
         cmd, cmdsize = struct.unpack_from("<II", data, off)
         if cmd == LC_SEGMENT_64 and cmdsize >= 72:
             segname = data[off + 8:off + 24].split(b"\x00", 1)[0].decode("ascii", "replace")
-            _vmaddr, _vmsize, _fileoff, _filesize, _maxprot, initprot, nsects, _segflags = struct.unpack_from(
+            _vmaddr, _vmsize, seg_fileoff, seg_filesize, _maxprot, initprot, nsects, _segflags = struct.unpack_from(
                 "<QQQQIIII", data, off + 24
             )
+            if (
+                nsects == 0
+                and (initprot & VM_PROT_EXECUTE)
+                and segname == "__TEXT_EXEC"
+                and seg_filesize > 0
+                and seg_fileoff + seg_filesize <= len(data)
+            ):
+                label = f"{prefix}:{segname}" if prefix else segname
+                exec_ranges.append((label, seg_fileoff, seg_filesize))
             sect_off = off + 72
             for _s in range(nsects):
                 if sect_off + 80 > off + cmdsize:
@@ -80,12 +89,33 @@ def _collect_macho_exec_sections(
         _collect_macho_exec_sections(data, entry_off, entry_id, exec_ranges)
 
 
+def _merge_ranges(ranges: list[tuple[str, int, int]]) -> list[tuple[str, int, int]]:
+    """Merge overlapping (label, start, size) spans so each byte is scanned once."""
+    if not ranges:
+        return []
+    ordered = sorted(ranges, key=lambda item: (item[1], -item[2]))
+    merged: list[tuple[str, int, int]] = []
+    cur_label, cur_start, cur_size = ordered[0]
+    cur_end = cur_start + cur_size
+    for label, start, size in ordered[1:]:
+        end = start + size
+        if start < cur_end:
+            if end > cur_end:
+                cur_end = end
+                cur_label = f"{cur_label}+{label}"
+        else:
+            merged.append((cur_label, cur_start, cur_end - cur_start))
+            cur_label, cur_start, cur_end = label, start, end
+    merged.append((cur_label, cur_start, cur_end - cur_start))
+    return merged
+
+
 def iter_exec_sections(data: bytes | bytearray) -> list[tuple[str, int, int]]:
     if len(data) < 32:
         raise SystemExit("ERROR: File too small to be a Mach-O 64-bit binary.")
     exec_ranges: list[tuple[str, int, int]] = []
     _collect_macho_exec_sections(data, 0, "", exec_ranges)
-    return exec_ranges
+    return _merge_ranges(exec_ranges)
 
 
 def rewrite_pac_insn(insn: int) -> tuple[int, str] | None:

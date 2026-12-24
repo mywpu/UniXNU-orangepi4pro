@@ -16,9 +16,14 @@ on:
     branches: ["main"]
     tags: ["v*"]
     paths-ignore:
+      - "docs/**"
       - "qemu/**"
       - "README.md"
+      - "drivers/SunxiMmc/README.md"
       - "scripts/pack-macos-sdcard.py"
+      - "scripts/scan-arm64e-pac.py"
+      - "scripts/rewrite-kernel-pac.py"
+      - "scripts/build-sunxi-mmc.py"
       - ".github/workflows/build-kvm-qemu-image.yml"
 
 permissions:
