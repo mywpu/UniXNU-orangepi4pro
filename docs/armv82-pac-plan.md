@@ -19,4 +19,8 @@ Use `scripts/scan-arm64e-pac.py <binary>` to separate:
 ## Verified Status
 - `board.toml` currently targets `macos-27.3-26C5035r` (`xnu-12377.121.6`, 16 KiB pages).
 - Hardware `uart0` (`0x02500000`, PB9/PB10) and `mmc0` (`0x04020000`, SMHC0) are verified against mainline U-Boot `v2026.07`.
-- `drivers/SunxiMmc/` provides the Stage 1 OS-independent SMHC PIO read core.
+- `drivers/SunxiMmc/` provides the Stage 1 OS-independent SMHC PIO read core (including SD `CMD9` CSD v1.0/v2.0 capacity parsing) and `NativeSunxiMmc.cpp` (`IOBlockStorageDevice` wrapper with `TARGET_OS_OSX=1`).
+- **`scripts/rewrite-kernel-pac.py` verified on the real 142.7 MB `kernel.macho`**:
+  - Rewrote **487,905 / 487,905** trapping non-HINT ARMv8.3+ PAC instructions (`471,821` in `__TEXT_EXEC` + `16,084` in `__TEXT_EXEC_GAP` between `0x052dc000` and `0x05880000`).
+  - Post-rewrite `scripts/scan-arm64e-pac.py` reports **`(none)`** remaining trapping PAC instructions.
+  - Note: Userspace binaries inside Apple's encrypted `OS` / `Cryptex1,SystemOS` `.dmg.aea` archives still require decryption and separate `arm64e` rewriting before booting into macOS userspace on ARMv8.2-A hardware.

@@ -115,6 +115,30 @@ def iter_exec_sections(data: bytes | bytearray) -> list[tuple[str, int, int]]:
         raise SystemExit("ERROR: File too small to be a Mach-O 64-bit binary.")
     exec_ranges: list[tuple[str, int, int]] = []
     _collect_macho_exec_sections(data, 0, "", exec_ranges)
+
+    # XnuPrelink MH_FILESET images may place native AArch64 code immediately after
+    # outer __TEXT_EXEC before the next outer segment (e.g. __DATA). Include that gap.
+    magic, _ct, _cs, filetype, ncmds, _sc, _fl, _r = struct.unpack_from("<IIIIIIII", data, 0)
+    if magic == MH_MAGIC_64 and filetype == MH_FILESET:
+        outer_segs: list[tuple[str, int, int]] = []
+        off = 32
+        for _ in range(ncmds):
+            if off + 8 > len(data):
+                break
+            cmd, cmdsize = struct.unpack_from("<II", data, off)
+            if cmd == LC_SEGMENT_64 and cmdsize >= 72:
+                segname = data[off + 8:off + 24].split(b"\x00", 1)[0].decode("ascii", "replace")
+                _va, _vs, sf, ss = struct.unpack_from("<QQQQ", data, off + 24)
+                if ss > 0:
+                    outer_segs.append((segname, sf, sf + ss))
+            off += cmdsize
+        outer_segs.sort(key=lambda s: s[1])
+        for idx, (segname, _s, end) in enumerate(outer_segs):
+            if segname == "__TEXT_EXEC" and idx + 1 < len(outer_segs):
+                next_start = outer_segs[idx + 1][1]
+                if next_start > end and next_start <= len(data):
+                    exec_ranges.append(("__TEXT_EXEC_GAP", end, next_start - end))
+
     return _merge_ranges(exec_ranges)
 
 
