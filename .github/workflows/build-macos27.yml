@@ -238,17 +238,34 @@ jobs:
             echo "Applying U-Boot patch: $(basename "$p")"
             git -C u-boot apply --whitespace=nowarn "$PWD/$p"
           done
+          python3 -c '
+          from pathlib import Path
+          p = Path("u-boot/dts/upstream/src/arm64/allwinner/sun60i-a733-orangepi-4-pro.dts")
+          s = p.read_text()
+          old = "cd-gpios = <&pio 5 6 GPIO_ACTIVE_LOW>; /* PF6 */"
+          assert old in s, "Expected PF6 cd-gpios line not found in DTS"
+          p.write_text(s.replace(old, "broken-cd; /* PF6 is active-high on Orange Pi 4 Pro */", 1))
+          '
           cp atf/build/sun60i_a733/debug/bl31.bin u-boot/bl31.bin
           make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- orangepi_4_pro_defconfig
-          # Ensure full 64-bit ARM64 UEFI EFI_LOADER & standard EFI boot support
+          # Ensure full 64-bit ARM64 UEFI EFI_LOADER, HDMI vidconsole mux, PB6 status LED & standard EFI boot support
           u-boot/scripts/config --file u-boot/.config \
             --enable EFI_LOADER \
             --enable CMD_BOOTEFI \
             --enable EFI_BOOTMGR \
             --enable BOOTMETH_EFI \
-            --enable CMD_BOOTEFI_BOOTMGR
+            --enable BOOTMETH_SCRIPT \
+            --enable BOOTMETH_EFILOADER \
+            --enable CMD_BOOTEFI_BOOTMGR \
+            --enable CONSOLE_MUX \
+            --enable SYS_CONSOLE_IS_IN_ENV \
+            --enable CMD_GPIO \
+            --enable DM_GPIO \
+            --enable SUNXI_GPIO \
+            --enable USE_PREBOOT \
+            --set-str PREBOOT "gpio set PB6; setenv stdout serial,vidconsole; setenv stderr serial,vidconsole"
           make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          grep -E "^CONFIG_(EFI_LOADER|CMD_BOOTEFI|EFI_BOOTMGR|BOOTMETH_EFI|DM_VIDEO|VIDEO)=" u-boot/.config || true
+          grep -E "^CONFIG_(EFI_LOADER|CMD_BOOTEFI|EFI_BOOTMGR|BOOTMETH_|VIDEO|CONSOLE_MUX|CMD_GPIO|USE_PREBOOT|PREBOOT|SUNXI_DRAM_A733)=" u-boot/.config || true
           make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- ARC_CROSS_COMPILE=arc-linux-gnu- \
             BL31=bl31.bin BINMAN_ALLOW_MISSING=1 -j"$(nproc)"
           test -f u-boot/u-boot-sunxi-with-spl.bin
