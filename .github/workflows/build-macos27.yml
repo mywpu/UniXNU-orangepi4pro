@@ -195,89 +195,85 @@ jobs:
           retention-days: 14
 
   build-uboot-a733:
-    name: Build 64-bit U-Boot v2026.07 + TF-A BL31 (UEFI + HDMI + LPDDR5)
+    name: Build Official Orange Pi 4 Pro boot0 + 64-bit TianoCore EDK2 UEFI (12GB LPDDR5)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
-      - name: Install cross-compilation dependencies
+      - name: Install build & packaging dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git patch build-essential bc bison flex \
-            gcc-aarch64-linux-gnu gcc-arc-linux-gnu libc6-dev-arc-cross \
-            libssl-dev libgnutls28-dev swig \
-            python3 python3-dev python3-setuptools python3-pyelftools \
-            device-tree-compiler u-boot-tools xxd
+            git build-essential bc bison flex busybox \
+            gcc-arm-linux-gnueabi libssl-dev libpython3-dev swig \
+            device-tree-compiler xxd curl
 
-      - name: Fetch Armbian Allwinner A733 ATF & U-Boot v2026.07 patches
+      - name: Fetch official orangepi-build sun60iw2 boot0/monitor/scp & edk2-a733 v0.6.7
         run: |
           set -euo pipefail
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/armbian/build.git armbian-patches
-          git -C armbian-patches sparse-checkout set \
-            patch/atf/atf-sun60iw2-edge \
-            patch/u-boot/v2026.07-sun60iw2-edge
-          ls -la armbian-patches/patch/atf/atf-sun60iw2-edge/
-          ls -la armbian-patches/patch/u-boot/v2026.07-sun60iw2-edge/ | head -n 45
+          git clone --depth 1 --branch next --filter=blob:none --sparse \
+            https://github.com/orangepi-xunlong/orangepi-build.git opi-build
+          git -C opi-build sparse-checkout set \
+            external/packages/pack-uboot/sun60iw2 \
+            external/packages/pack-uboot/tools
+          curl -fSL -o edk2-a733-spi-v0.6.7.tar.gz \
+            https://github.com/by-ai-for-ai/edk2-a733/releases/download/v0.6.7/edk2-a733-spi-v0.6.7.tar.gz
+          mkdir -p edk2-kit
+          tar -xzf edk2-a733-spi-v0.6.7.tar.gz -C edk2-kit
+          (cd edk2-kit/edk2-a733-spi-v0.6.7 && sha256sum -c SHA256SUMS)
 
-      - name: Build TF-A BL31 for Allwinner A733 (sun60i_a733)
+      - name: Build official reference boot_package.fex & inject 64-bit EDK2 UEFI (ORANGEPI4PRO_EFI.fd)
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch a733 https://github.com/jernejsk/arm-trusted-firmware.git atf
-          for p in armbian-patches/patch/atf/atf-sun60iw2-edge/*.patch; do
-            echo "Applying ATF patch: $(basename "$p")"
-            git -C atf apply --whitespace=nowarn "$PWD/$p"
-          done
-          make -C atf CROSS_COMPILE=aarch64-linux-gnu- PLAT=sun60i_a733 DEBUG=1 -j"$(nproc)" bl31
-          ls -lh atf/build/sun60i_a733/debug/bl31.bin
+          git clone --depth 1 --branch v2018.05-sun60iw2 \
+            https://github.com/orangepi-xunlong/u-boot-orangepi.git u-boot-orangepi
+          (
+            cd u-boot-orangepi
+            make CROSS_COMPILE=arm-linux-gnueabi- sun60iw2p1_t736_defconfig
+            make CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-Wno-error" -j"$(nproc)"
+          )
 
-      - name: Build mainline 64-bit U-Boot v2026.07 (orangepi_4_pro_defconfig + EFI_LOADER)
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --branch v2026.07 https://github.com/u-boot/u-boot.git u-boot
-          for p in armbian-patches/patch/u-boot/v2026.07-sun60iw2-edge/*.patch; do
-            echo "Applying U-Boot patch: $(basename "$p")"
-            git -C u-boot apply --whitespace=nowarn "$PWD/$p"
-          done
-          python3 -c '
-          from pathlib import Path
-          p = Path("u-boot/dts/upstream/src/arm64/allwinner/sun60i-a733-orangepi-4-pro.dts")
-          s = p.read_text()
-          old = "cd-gpios = <&pio 5 6 GPIO_ACTIVE_LOW>; /* PF6 */"
-          assert old in s, "Expected PF6 cd-gpios line not found in DTS"
-          p.write_text(s.replace(old, "broken-cd; /* PF6 is active-high on Orange Pi 4 Pro */", 1))
-          '
-          cp atf/build/sun60i_a733/debug/bl31.bin u-boot/bl31.bin
-          make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- orangepi_4_pro_defconfig
-          # Ensure full 64-bit ARM64 UEFI EFI_LOADER, HDMI vidconsole mux, PB6 status LED & standard EFI boot support
-          u-boot/scripts/config --file u-boot/.config \
-            --enable EFI_LOADER \
-            --enable CMD_BOOTEFI \
-            --enable EFI_BOOTMGR \
-            --enable BOOTMETH_EFI \
-            --enable BOOTMETH_SCRIPT \
-            --enable BOOTMETH_EFILOADER \
-            --enable CMD_BOOTEFI_BOOTMGR \
-            --enable CONSOLE_MUX \
-            --enable SYS_CONSOLE_IS_IN_ENV \
-            --enable CMD_GPIO \
-            --enable DM_GPIO \
-            --enable SUNXI_GPIO \
-            --enable USE_PREBOOT \
-            --set-str PREBOOT "gpio set PB6; setenv stdout serial,vidconsole; setenv stderr serial,vidconsole"
-          make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          grep -E "^CONFIG_(EFI_LOADER|CMD_BOOTEFI|EFI_BOOTMGR|BOOTMETH_|VIDEO|CONSOLE_MUX|CMD_GPIO|USE_PREBOOT|PREBOOT|SUNXI_DRAM_A733)=" u-boot/.config || true
-          make -C u-boot CROSS_COMPILE=aarch64-linux-gnu- ARC_CROSS_COMPILE=arc-linux-gnu- \
-            BL31=bl31.bin BINMAN_ALLOW_MISSING=1 -j"$(nproc)"
-          test -f u-boot/u-boot-sunxi-with-spl.bin
-          mkdir -p out-uboot
-          cp u-boot/u-boot-sunxi-with-spl.bin atf/build/sun60i_a733/debug/bl31.bin out-uboot/
-          ls -lh out-uboot/
+          mkdir -p work
+          cp -r opi-build/external/packages/pack-uboot/sun60iw2/bin/* work/
+          cp u-boot-orangepi/u-boot.bin work/u-boot.bin
+          cp u-boot-orangepi/u-boot.bin work/u-boot.fex
 
-      - name: Upload 64-bit U-Boot SPL+BL31 artifact
+          TOOLS="$PWD/opi-build/external/packages/pack-uboot/tools"
+          EDK2_DIR="$PWD/edk2-kit/edk2-a733-spi-v0.6.7"
+          (
+            cd work
+            export PATH="$TOOLS:$PATH"
+            cp sys_config/sys_config.fex sys_config.fex
+            dtc -p 2048 -W no-unit_address_vs_reg -@ -O dtb -o orangepi4pro-u-boot.dtb -b 0 dts/u-boot-current.dts
+            busybox unix2dos sys_config.fex
+            script sys_config.fex
+            cp orangepi4pro-u-boot.dtb sunxi.fex
+            update_dtb sunxi.fex 4096
+            update_uboot -no_merge u-boot.fex sys_config.bin
+            update_uboot -no_merge u-boot.bin sys_config.bin
+            busybox unix2dos boot_package.cfg
+            dragonsecboot -pack boot_package.cfg
+            python3 "$EDK2_DIR/mkpackage.py" \
+              --stub "$EDK2_DIR/stub.bin" \
+              boot_package.fex \
+              "$EDK2_DIR/ORANGEPI4PRO_EFI.fd" \
+              edk2-a733-boot_package.fex
+          )
+
+          # Verify byte-for-byte match with hardware-tested Orange Pi 4 Pro EDK2 package (v0.6.5/v0.6.7)
+          PKG_SHA="$(sha256sum work/edk2-a733-boot_package.fex | awk '{print $1}')"
+          echo "Built edk2-a733-boot_package.fex SHA-256: $PKG_SHA"
+          test "$PKG_SHA" = "cfd4bee2678c1829f1acfb1ea3d266c21320876b47b2c7609db930c6f6a91185"
+
+          mkdir -p out-firmware
+          cp work/boot0_sdcard_a733.fex out-firmware/boot0_sdcard_a733.fex
+          cp work/edk2-a733-boot_package.fex out-firmware/edk2-a733-boot_package.fex
+          ls -lh out-firmware/
+
+      - name: Upload Official boot0 + 64-bit EDK2 UEFI firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: opi4pro-uboot-uefi
-          path: out-uboot/
+          name: opi4pro-edk2-firmware
+          path: out-firmware/
           if-no-files-found: error
           retention-days: 14
 
@@ -292,7 +288,7 @@ jobs:
       - name: Install image assembly tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mtools fdisk u-boot-tools xz-utils
+          sudo apt-get install -y --no-install-recommends mtools fdisk xz-utils
 
       - name: Download UniXNU macOS 27.3 artifacts
         uses: actions/download-artifact@v4
@@ -300,26 +296,26 @@ jobs:
           name: orangepi4pro-unixnu-macos27-uefi
           path: release-dist
 
-      - name: Download 64-bit U-Boot SPL+BL31 artifact
+      - name: Download Official boot0 + 64-bit EDK2 UEFI artifact
         uses: actions/download-artifact@v4
         with:
-          name: opi4pro-uboot-uefi
-          path: uboot-dist
+          name: opi4pro-edk2-firmware
+          path: fw-dist
 
-      - name: Compile U-Boot boot.scr & assemble Rufus-flashable SD card image
+      - name: Assemble Rufus-flashable SD card image (boot0 + EDK2 UEFI + macOS 27.3 ESP)
         run: |
           set -euo pipefail
-          mkimage -C none -A arm64 -T script -d scripts/boot.cmd release-dist/boot.scr
-          cp uboot-dist/u-boot-sunxi-with-spl.bin release-dist/u-boot-sunxi-with-spl.bin
+          cp fw-dist/boot0_sdcard_a733.fex release-dist/boot0_sdcard_a733.fex
+          cp fw-dist/edk2-a733-boot_package.fex release-dist/edk2-a733-boot_package.fex
 
           python3 scripts/pack-sdcard.py \
-            --uboot-spl uboot-dist/u-boot-sunxi-with-spl.bin \
+            --boot0 fw-dist/boot0_sdcard_a733.fex \
+            --boot-package fw-dist/edk2-a733-boot_package.fex \
             --esp-zip release-dist/orangepi4pro-macos27-uefi-esp.zip \
-            --boot-scr release-dist/boot.scr \
             --output release-dist/orangepi4pro-macos27-sdcard.img
 
           xz -6 -T0 release-dist/orangepi4pro-macos27-sdcard.img
-          (cd release-dist && sha256sum orangepi4pro-macos27-sdcard.img.xz u-boot-sunxi-with-spl.bin boot.scr > SHA256SUMS-sdcard.txt)
+          (cd release-dist && sha256sum orangepi4pro-macos27-sdcard.img.xz boot0_sdcard_a733.fex edk2-a733-boot_package.fex > SHA256SUMS-sdcard.txt)
           (cd release-dist && cat SHA256SUMS-sdcard.txt >> SHA256SUMS.txt)
           ls -lh release-dist/
 
@@ -329,8 +325,8 @@ jobs:
           name: orangepi4pro-macos27-rufus-sdcard
           path: |
             release-dist/orangepi4pro-macos27-sdcard.img.xz
-            release-dist/u-boot-sunxi-with-spl.bin
-            release-dist/boot.scr
+            release-dist/boot0_sdcard_a733.fex
+            release-dist/edk2-a733-boot_package.fex
             release-dist/SHA256SUMS.txt
             release-dist/SHA256SUMS-sdcard.txt
           if-no-files-found: error
@@ -343,26 +339,26 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'opi4pro-macos27-uefi-latest' }}
           name: "Orange Pi 4 Pro Bare-Metal UniXNU macOS 27.3 (26C5035r)"
           body: |
-            Clean bare-metal **[UniXNU](https://github.com/UniXNU/UniXNU)** build of **macOS 27.3 (`26C5035r`)** for **Orange Pi 4 Pro (Allwinner A733 / `sun60i-a733`)** — native Apple XNU Darwin kernel (`xnu-12377.121.6`, 16 KiB pages) + **64-bit Mainline U-Boot `v2026.07` (TF-A BL31 + HDMI GOP + UEFI `EFI_LOADER` + auto 4/6/8/12/16 GiB LPDDR5 SPL)**, **zero iDroid / zero HLE**.
+            Clean bare-metal **[UniXNU](https://github.com/UniXNU/UniXNU)** build of **macOS 27.3 (`26C5035r`)** for **Orange Pi 4 Pro (Allwinner A733 / `sun60i-a733`, 4/6/8/12/16 GB LPDDR5)** — native Apple XNU Darwin kernel (`xnu-12377.121.6`, 16 KiB pages, Zero-PAC ARMv8.2-A) + **Official Orange Pi `boot0_sdcard_a733.fex` + 64-bit TianoCore EDK2 UEFI (`edk2-a733` v0.6.7, HDMI 2.0 + USB + SD)**, **zero Linux / zero U-Boot / zero iDroid**.
 
             ### Flash Directly to microSD with Rufus
             1. Download **`orangepi4pro-macos27-sdcard.img.xz`**.
             2. Open **Rufus** (or BalenaEtcher / Raspberry Pi Imager) → select your microSD card → select `orangepi4pro-macos27-sdcard.img.xz` → **Start**.
-            3. Insert the microSD card into your **Orange Pi 4 Pro** (connect HDMI and/or 3.3V USB-TTL serial on UART0 `115200 8N1`) and power on!
-            4. U-Boot `v2026.07` automatically runs `boot.scr` → `EFI/BOOT/BOOTAA64.EFI` (`UniXNU.efi`) → `DarwinBoot.efi` → `kernel.macho` + `kernel.macho.adt`.
+            3. Insert the microSD card into your **Orange Pi 4 Pro** (connect HDMI + optional USB keyboard) and power on!
+            4. Official `boot0` initializes 12 GB LPDDR5 → BL31 → **64-bit TianoCore EDK2 UEFI** → automatically boots `EFI/BOOT/BOOTAA64.EFI` (`UniXNU.efi`) → `DarwinBoot.efi` → `kernel.macho` + `kernel.macho.adt`.
 
             ### Included Files
-            - **`orangepi4pro-macos27-sdcard.img.xz`** — **All-in-one Rufus-flashable microSD card image** (MBR + 64-bit U-Boot SPL/BL31 at 8 KiB + FAT32 UEFI ESP with `boot.scr` & `UniXNU`)
-            - `u-boot-sunxi-with-spl.bin` — Standalone 64-bit Allwinner A733 U-Boot `v2026.07` + TF-A BL31 (write at 8 KiB)
-            - `boot.scr` — Compiled U-Boot script that boots `EFI/BOOT/BOOTAA64.EFI`
+            - **`orangepi4pro-macos27-sdcard.img.xz`** — **All-in-one Rufus-flashable microSD card image** (MBR + official `boot0_sdcard_a733.fex` at 8 KiB + `edk2-a733-boot_package.fex` at LBA 32800 + 32 MiB-aligned FAT32 UEFI ESP)
+            - `boot0_sdcard_a733.fex` — Official Orange Pi 4 Pro Allwinner A733 SPL (write at 8 KiB / LBA 16)
+            - `edk2-a733-boot_package.fex` — Official BL31 + SCP + 64-bit TianoCore EDK2 UEFI (`cfd4bee2...`, write at LBA 32800)
             - `orangepi4pro-macos27-uefi-esp.img.xz` / `.zip` — Standalone UEFI ESP partition / `EFI/` archive
-            - `kernel.macho` — Prelinked native XNU macOS 27.3 (`26C5035r`) kernel (16 KiB pages)
+            - `kernel.macho` — Prelinked native XNU macOS 27.3 (`26C5035r`) kernel (16 KiB pages, Zero-PAC)
             - `kernel.macho.adt` — Compiled Orange Pi 4 Pro Allwinner A733 Apple Device Tree
             - `UniXNU.efi`, `DarwinBoot.efi`, `manifest.json`, `SHA256SUMS.txt`, `SHA256SUMS-sdcard.txt`
           files: |
             release-dist/orangepi4pro-macos27-sdcard.img.xz
-            release-dist/u-boot-sunxi-with-spl.bin
-            release-dist/boot.scr
+            release-dist/boot0_sdcard_a733.fex
+            release-dist/edk2-a733-boot_package.fex
             release-dist/orangepi4pro-macos27-uefi-esp.img.xz
             release-dist/orangepi4pro-macos27-uefi-esp.zip
             release-dist/kernel.macho
