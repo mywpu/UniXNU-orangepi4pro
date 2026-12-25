@@ -21,8 +21,6 @@ on:
       - "README.md"
       - "drivers/SunxiMmc/README.md"
       - "scripts/pack-macos-sdcard.py"
-      - "scripts/scan-arm64e-pac.py"
-      - "scripts/rewrite-kernel-pac.py"
       - "scripts/build-sunxi-mmc.py"
       - ".github/workflows/build-kvm-qemu-image.yml"
 
@@ -138,6 +136,19 @@ jobs:
           echo "UNIXNU_EFI=$UNIXNU_EFI" >> "$GITHUB_ENV"
           echo "DARWINBOOT_EFI=$DARWINBOOT_EFI" >> "$GITHUB_ENV"
 
+      - name: Rewrite ARMv8.3+ PAC instructions for A733 (ARMv8.2-A) & verify zero traps
+        run: |
+          set -euo pipefail
+          python3 UniXNU-orangepi4pro/scripts/rewrite-kernel-pac.py \
+            "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
+            -o "$GITHUB_WORKSPACE/kernel-v82.macho"
+          SCAN_OUT="$(python3 UniXNU-orangepi4pro/scripts/scan-arm64e-pac.py "$GITHUB_WORKSPACE/kernel-v82.macho" --max-samples 5)"
+          echo "$SCAN_OUT"
+          echo "$SCAN_OUT" | grep -A 2 "TRAPPING non-HINT PAC instructions" | grep -q "(none)" || {
+            echo "ERROR: Trapping ARMv8.3+ PAC instructions remain in kernel-v82.macho!" >&2
+            exit 1
+          }
+
       - name: Package Orange Pi 4 Pro macOS 27.3 UEFI ESP image & artifacts
         run: |
           set -euo pipefail
@@ -146,7 +157,7 @@ jobs:
             --device-root "$GITHUB_WORKSPACE/UniXNU-orangepi4pro" \
             --unixnu-efi "$UNIXNU_EFI" \
             --darwinboot-efi "$DARWINBOOT_EFI" \
-            --kernel "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
+            --kernel "$GITHUB_WORKSPACE/kernel-v82.macho" \
             --unique-chip-id "$UNIQUE_CHIP_ID" \
             --output-dir "$GITHUB_WORKSPACE/dist"
 
