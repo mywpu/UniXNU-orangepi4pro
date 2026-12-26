@@ -119,6 +119,8 @@ jobs:
         run: |
           set -euo pipefail
           ./unixnu build package --target RELEASE
+          python3 ../UniXNU-orangepi4pro/scripts/patch-darwinboot-log.py \
+            "$UNIXNU_OUT_DIR/tree/drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c"
           TARGET=RELEASE \
           UNIXNU_EDK2="$UNIXNU_OUT_DIR/tree/refer/edk2" \
           CONF_PATH="$UNIXNU_OUT_DIR/package/Build/Conf" \
@@ -317,7 +319,7 @@ jobs:
             --esp-zip release-dist/orangepi4pro-macos27-uefi-esp.zip \
             --output release-dist/orangepi4pro-macos27-sdcard.img
 
-          xz -6 -T0 release-dist/orangepi4pro-macos27-sdcard.img
+          xz -6 release-dist/orangepi4pro-macos27-sdcard.img
           (cd release-dist && sha256sum orangepi4pro-macos27-sdcard.img.xz boot0_sdcard_a733.fex edk2-a733-boot_package.fex > SHA256SUMS-sdcard.txt)
           (cd release-dist && cat SHA256SUMS-sdcard.txt >> SHA256SUMS.txt)
           ls -lh release-dist/

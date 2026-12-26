@@ -68,11 +68,13 @@ def main() -> int:
     with out.open("wb") as f:
         f.truncate(total_bytes)
 
-    # 2. Write MBR (msdos) partition table with one bootable FAT32 EFI partition (0xef)
+    # 2. Write MBR (msdos) partition table with one bootable FAT32 LBA partition (0x0c)
+    # Using 0x0c instead of 0xef lets Windows Explorer mount OPI4MAC automatically (for reading DARWINBOOT.LOG)
+    # while EDK2 UEFI still boots EFI/BOOT/BOOTAA64.EFI cleanly.
     sfdisk_script = (
         "label: dos\n"
         "unit: sectors\n"
-        f"start={part_offset_sectors}, size={part_sectors}, type=ef, bootable\n"
+        f"start={part_offset_sectors}, size={part_sectors}, type=0c, bootable\n"
     )
     run(["sfdisk", str(out)], input_text=sfdisk_script)
 
