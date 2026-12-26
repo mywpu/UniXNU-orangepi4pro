@@ -2,10 +2,11 @@
 """Patch UniXNU DarwinBoot.c to:
   1. Draw every boot checkpoint, CPU/MMFR0/PFR0 register, UEFI memory map summary,
      video framebuffer info, and failure status DIRECTLY onto the HDMI GOP framebuffer
-     (using DarwinBoot's built-in 5x12 mDiagFont, scaled 2x, white on black) so it is
-     100% visible on HDMI even when edk2-a733 SD card driver is read-only and no UART
-     cable is connected.
-  2. Also attempt to write \\DARWINBOOT.LOG to the ESP volume when writable.
+     with explicit `dc civac` cache flushes (required for non-coherent Allwinner A733 DE3.5).
+  2. Paint full-width 1920x100 color bands (with `dc civac`) around ExitBootServices():
+       - YELLOW band (rows 0..99)    : right BEFORE gBS->ExitBootServices() (2s pause)
+       - GREEN band  (rows 100..199) : right AFTER gBS->ExitBootServices() SUCCEEDED (before DarwinEnter)
+       - RED band    (rows 100..199) : if gBS->ExitBootServices() FAILED
 """
 from __future__ import annotations
 
@@ -16,6 +17,51 @@ LOG_HELPERS = r'''
 STATIC CHAR8  mEspLogBuf[8192];
 STATIC UINTN  mEspLogLen = 0;
 STATIC UINTN  mHdmiLogRow = 0;
+
+STATIC
+VOID
+HdmiFlushRange (
+  UINTN  Start,
+  UINTN  Size
+  )
+{
+  UINTN  Addr;
+  UINTN  End;
+
+  Addr = Start & ~(UINTN)63;
+  End  = Start + Size;
+  __asm__ volatile ("dsb sy" ::: "memory");
+  while (Addr < End) {
+    __asm__ volatile ("dc civac, %0" :: "r"(Addr) : "memory");
+    Addr += 64;
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+STATIC
+VOID
+HdmiPaintBand (
+  UINT64  FbBase,
+  UINT64  RowBytes,
+  UINT64  Width,
+  UINTN   YStart,
+  UINTN   Height,
+  UINT32  Color
+  )
+{
+  UINTN   Y;
+  UINTN   X;
+  UINT32  *Row;
+
+  if ((FbBase == 0) || (RowBytes == 0) || (Width == 0)) { return; }
+  for (Y = YStart; Y < YStart + Height; Y++) {
+    Row = (UINT32 *)(UINTN)(FbBase + (UINT64)Y * RowBytes);
+    for (X = 0; X < Width; X++) {
+      Row[X] = Color;
+    }
+    HdmiFlushRange ((UINTN)Row, (UINTN)(Width * 4));
+  }
+}
 
 STATIC
 VOID
@@ -48,6 +94,7 @@ HdmiLogDrawLine (
     if ((Ch == '\r') || (Ch == '\n')) { continue; }
     if ((Ch < 32) || (Ch > 126)) { Ch = '?'; }
     if (X + Cell > Video[3] - 16) {
+      HdmiFlushRange ((UINTN)Fb + Y * (UINTN)Video[2], Line * (UINTN)Video[2]);
       mHdmiLogRow++;
       X = 16;
       Y = 16 + mHdmiLogRow * Line;
@@ -73,6 +120,7 @@ HdmiLogDrawLine (
     }
     X += Cell;
   }
+  HdmiFlushRange ((UINTN)Fb + Y * (UINTN)Video[2], Line * (UINTN)Video[2]);
   mHdmiLogRow++;
 }
 
@@ -136,7 +184,6 @@ EspLogFlush (
 } while (0)
 '''
 
-# Place helpers right after mDiagFont[] so HdmiLogDrawLine can reference mDiagFont directly
 ANCHOR_HELPERS = "STATIC CONST UINT64 mDiagFont[] = GLYPH_FONT;"
 
 ANCHOR_START = """  Status = Fs->OpenVolume (Fs, &Root);
@@ -149,12 +196,11 @@ INJECT_START = """  Status = Fs->OpenVolume (Fs, &Root);
   {
     UINT64 _Mmfr0 = READ_SYSREG (id_aa64mmfr0_el1);
     UINT64 _Pfr0  = READ_SYSREG (id_aa64pfr0_el1);
-    ESP_LOG ("=== DARWINBOOT DIAG (Orange Pi 4 Pro A733) ===\\r\\n");
+    ESP_LOG ("=== DARWINBOOT DIAG v2 (Orange Pi 4 Pro A733) ===\\r\\n");
     ESP_LOG ("CurrentEL=%lu SCTLR_EL1=0x%lx TCR_EL1=0x%lx\\r\\n",
              (UINT64)(DarwinCurrentEl () >> 2), READ_SYSREG (sctlr_el1), READ_SYSREG (tcr_el1));
     ESP_LOG ("MMFR0=0x%lx (PARange=%lu TGran4=%lu TGran16=%lu) PFR0=0x%lx\\r\\n",
              _Mmfr0, _Mmfr0 & 0xF, (_Mmfr0 >> 28) & 0xF, (_Mmfr0 >> 20) & 0xF, _Pfr0);
-    EspLogFlush (Fs);
   }"""
 
 ANCHOR_AFTER_PARSE = """  Status = ParseKernel (Image, ImageSize, &Kernel);
@@ -185,11 +231,6 @@ INJECT_BEFORE_EBS = """  DEBUG ((DEBUG_ERROR, "\\nExiting boot services. A green
     ESP_LOG ("Handoff: pa=0x%lx entry=0x%lx args=0x%lx win=0x%lx\\r\\n",
              (UINT64)Address, (UINT64)(Address + Kernel.Entry - Kernel.Base),
              (UINT64)ArgsAddress, (UINT64)WindowSize);
-    ESP_LOG ("EntryWords: %08x %08x %08x %08x\\r\\n",
-             ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base)),
-             ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 4)),
-             ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 8)),
-             ReadUnaligned32 ((CONST UINT32 *)(UINTN)(Address + Kernel.Entry - Kernel.Base + 12)));
     if (Map != NULL) {
       for (_Off = 0; _Off + Stride <= MapSize; _Off += Stride) {
         _Desc = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + _Off);
@@ -202,10 +243,29 @@ INJECT_BEFORE_EBS = """  DEBUG ((DEBUG_ERROR, "\\nExiting boot services. A green
         }
       }
     }
-    ESP_LOG ("STATUS: Calling ExitBootServices -> DarwinEnter (wait 6s)\\r\\n");
-    EspLogFlush (Fs);
-    gBS->Stall (6000000);
+    ESP_LOG ("STATUS: Pre-EBS pause 5s -> YELLOW band -> ExitBootServices\\r\\n");
+    gBS->Stall (5000000);
+    HdmiPaintBand (Video[0], Video[2], Video[3], 0, 100, 0xFFFFFF00);
+    gBS->Stall (2000000);
   }"""
+
+ANCHOR_EBS_CALL = """    Status = gBS->ExitBootServices (mImage, Key);
+    if (!EFI_ERROR (Status)) {"""
+
+INJECT_EBS_CALL = """    Status = gBS->ExitBootServices (mImage, Key);
+    if (!EFI_ERROR (Status)) {
+      HdmiPaintBand (Video[0], Video[2], Video[3], 100, 100, 0xFF00FF00);"""
+
+ANCHOR_EBS_FAIL = """    if (Status != EFI_INVALID_PARAMETER) {
+      DEBUG ((DEBUG_ERROR, "EBS FAIL(ExitBootServices): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
+      CpuDeadLoop ();
+    }"""
+
+INJECT_EBS_FAIL = """    if (Status != EFI_INVALID_PARAMETER) {
+      HdmiPaintBand (Video[0], Video[2], Video[3], 100, 100, 0xFFFF0000);
+      DEBUG ((DEBUG_ERROR, "EBS FAIL(ExitBootServices): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
+      CpuDeadLoop ();
+    }"""
 
 ANCHOR_FAIL = """Fail:
   if (Root != NULL) { Root->Close (Root); }"""
@@ -219,7 +279,7 @@ INJECT_FAIL = """Fail:
 
 def patch_file(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
-    if "HdmiLogDrawLine" in text:
+    if "HdmiPaintBand" in text:
         print(f"Already patched: {path}")
         return
     replacements = [
@@ -228,6 +288,8 @@ def patch_file(path: Path) -> None:
         ("after-parse", ANCHOR_AFTER_PARSE, INJECT_AFTER_PARSE),
         ("after-alloc", ANCHOR_AFTER_ALLOC, INJECT_AFTER_ALLOC),
         ("before-ebs", ANCHOR_BEFORE_EBS, INJECT_BEFORE_EBS),
+        ("ebs-call", ANCHOR_EBS_CALL, INJECT_EBS_CALL),
+        ("ebs-fail", ANCHOR_EBS_FAIL, INJECT_EBS_FAIL),
         ("fail", ANCHOR_FAIL, INJECT_FAIL),
     ]
     for name, old, new in replacements:
@@ -235,7 +297,7 @@ def patch_file(path: Path) -> None:
             raise SystemExit(f"ERROR: anchor '{name}' not found in {path}")
         text = text.replace(old, new, 1)
     path.write_text(text, encoding="utf-8")
-    print(f"Patched {path} with direct HDMI GOP + DARWINBOOT.LOG diagnostics (6 hooks).")
+    print(f"Patched {path} with dc-civac HDMI diagnostics + pre/post-EBS color bands (8 hooks).")
 
 
 def main() -> int:
