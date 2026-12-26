@@ -83,7 +83,7 @@ kernel_args = [
 [payload.adt]
 chip_id = "0x8103"
 unique_chip_id = "required"
-# 4 GiB contiguous kernel-owned memory window cleanly inside 12 GiB LPDDR5 bank.
-owned_memory_size = "0x100000000"
+# 1 GiB contiguous kernel-owned memory window (fits cleanly inside edk2-a733 v0.6.5 UEFI memory map).
+owned_memory_size = "0x40000000"
 packed_data_ramdisk = false
 loader_inputs = true
