@@ -136,12 +136,15 @@ jobs:
           echo "UNIXNU_EFI=$UNIXNU_EFI" >> "$GITHUB_ENV"
           echo "DARWINBOOT_EFI=$DARWINBOOT_EFI" >> "$GITHUB_ENV"
 
-      - name: Rewrite ARMv8.3+ PAC instructions for A733 (ARMv8.2-A) & verify zero traps
+      - name: Rewrite ARMv8.3+ PAC instructions for A733 (ARMv8.2-A), install HDMI panic screen & verify zero traps
         run: |
           set -euo pipefail
           python3 UniXNU-orangepi4pro/scripts/rewrite-kernel-pac.py \
             "$UNIXNU_OUT_DIR/kernel/kernel.macho" \
             -o "$GITHUB_WORKSPACE/kernel-v82.macho"
+          UNIXNU_UEFI="$GITHUB_WORKSPACE/UniXNU-orangepi4pro/uefi-font" \
+            python3 "$GITHUB_WORKSPACE/UniXNU/scripts/patch-xnu-entry-probe.py" \
+            "$GITHUB_WORKSPACE/kernel-v82.macho" --panic-screen --no-reset
           SCAN_OUT="$(python3 UniXNU-orangepi4pro/scripts/scan-arm64e-pac.py "$GITHUB_WORKSPACE/kernel-v82.macho" --max-samples 5)"
           echo "$SCAN_OUT"
           echo "$SCAN_OUT" | grep -A 2 "TRAPPING non-HINT PAC instructions" | grep -q "(none)" || {

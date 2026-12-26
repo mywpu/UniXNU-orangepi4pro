@@ -65,7 +65,7 @@ size_mib = 192
 loader = "driver"
 title = "UniXNU macOS 27.3 (Orange Pi 4 Pro A733)"
 dram_size = "0x300000000"
-panic_screen = false
+panic_screen = true
 kernel_args = [
   "-v",
   "serial=3",
